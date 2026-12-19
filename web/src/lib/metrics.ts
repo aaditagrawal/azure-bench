@@ -135,7 +135,7 @@ export const METRIC_OPTIONS: Metric[] = [
 ];
 
 export const isMetricKey = (value: string | null): value is MetricKey =>
-  value !== null && value in METRICS;
+  value !== null && Object.hasOwn(METRICS, value);
 
 export const AGGREGATION_OPTIONS: {
   value: Aggregation;

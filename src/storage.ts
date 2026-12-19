@@ -1,5 +1,7 @@
 import postgres from "postgres";
-import { mkdir, readFile } from "node:fs/promises";
+import { lock } from "proper-lockfile";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import { appendHistory, latestHistory, normalizeRecord } from "./history";
 
 export const historyPath = "data/benchmark-runs.json";
@@ -89,7 +91,7 @@ const createSql = () => {
     : undefined;
 };
 
-const toRecord = (row: BenchmarkRow): BenchmarkRecord => ({
+const toRecord = (row: BenchmarkRow): BenchmarkRecord => normalizeRecord({
   id: row.id,
   createdAt: row.created_at.toISOString(),
   provider: row.provider ?? "Azure",
@@ -99,7 +101,7 @@ const toRecord = (row: BenchmarkRow): BenchmarkRecord => ({
   pricing: row.pricing,
   prompts: row.prompts,
   summary: row.summary,
-  runs: row.runs.map((run) => ({ ...run, attempts: run.attempts ?? 1 })),
+  runs: row.runs,
   failures: row.failures ?? [],
 });
 
@@ -120,11 +122,6 @@ const readJsonHistory = async (): Promise<BenchmarkRecord[]> => {
 
     throw error;
   }
-};
-
-const writeJson = async (path: string, value: unknown): Promise<void> => {
-  await mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-  await Bun.write(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
 const ensureDatabase = async (sql: postgres.Sql): Promise<void> => {
@@ -177,21 +174,14 @@ export const readBenchmarkHistory = async (
 
   try {
     await ensureDatabase(sql);
-    const rows =
-      limit === undefined
-        ? await sql<BenchmarkRow[]>`
-            select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
-            from benchmark_runs
-            order by created_at asc
-          `
-        : await sql<BenchmarkRow[]>`
-            select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
-            from benchmark_runs
-            order by created_at asc
-            limit ${limit}
-          `;
+    const rows = await sql<BenchmarkRow[]>`
+      select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
+      from benchmark_runs
+      order by created_at desc, id collate "C" desc
+      limit ${limit ?? null}
+    `;
 
-    return rows.map(toRecord);
+    return rows.reverse().map(toRecord);
   } finally {
     await sql.end();
   }
@@ -205,11 +195,26 @@ export const recordBenchmark = async (
   const sql = createSql();
 
   if (!sql) {
-    const existingHistory = await readJsonHistory();
-    const history = appendHistory(existingHistory, normalized, historyLimit);
-
-    await writeJson(historyPath, history);
-    return "json";
+    await mkdir(dirname(historyPath), { recursive: true });
+    const release = await lock(historyPath, {
+      realpath: false,
+      retries: { retries: 20, minTimeout: 25, maxTimeout: 500 },
+    });
+    try {
+      const history = appendHistory(await readJsonHistory(), normalized, historyLimit);
+      // Readers don't take the lock. Publish only a complete snapshot.
+      const temp = `${historyPath}.${crypto.randomUUID()}.tmp`;
+      try {
+        await Bun.write(temp, `${JSON.stringify(history, null, 2)}\n`);
+        await rename(temp, historyPath);
+      } catch (error) {
+        await rm(temp, { force: true });
+        throw error;
+      }
+      return "json";
+    } finally {
+      await release();
+    }
   }
 
   try {
@@ -248,7 +253,7 @@ export const recordBenchmark = async (
       where id in (
         select id
         from benchmark_runs
-        order by created_at desc
+        order by created_at desc, id collate "C" desc
         offset ${historyLimit}
       )
     `;

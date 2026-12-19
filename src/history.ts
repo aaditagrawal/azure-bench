@@ -57,18 +57,33 @@ const normalizeRun = (run: BenchResult): BenchResult => {
   };
 };
 
-export const normalizeRecord = (record: BenchmarkRecord): BenchmarkRecord => ({
-  ...record,
-  reasoningSummary: record.reasoningSummary ?? undefined,
-  runs: record.runs.map(normalizeRun),
-  failures: record.failures ?? [],
-});
+export const normalizeRecord = (record: BenchmarkRecord): BenchmarkRecord => {
+  const runs = record.runs.map(normalizeRun);
+  return {
+    ...record,
+    reasoningSummary: record.reasoningSummary ?? undefined,
+    runs,
+    summary: summarizeResults(runs),
+    failures: record.failures ?? [],
+  };
+};
 
-export const latestHistory = (history: BenchmarkRecord[], limit?: number) =>
-  limit === undefined ? history : history.slice(-limit);
+export const latestHistory = (history: BenchmarkRecord[], limit?: number) => {
+  if (limit === 0) return [];
+
+  // Match PostgreSQL's first-write-wins and its tie break for a provider batch.
+  const records = new Map<string, BenchmarkRecord>();
+  for (const row of history) {
+    if (!records.has(row.id)) records.set(row.id, row);
+  }
+  const ordered = [...records.values()].sort((a, b) =>
+    Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  return limit === undefined ? ordered : ordered.slice(-limit);
+};
 
 export const appendHistory = (
   history: BenchmarkRecord[],
   record: BenchmarkRecord,
   limit: number,
-) => [...history, record].slice(-limit);
+) => latestHistory([...history, record], limit);

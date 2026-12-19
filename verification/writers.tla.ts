@@ -7,7 +7,8 @@ let snapshots: BenchmarkRecord[][] = [[], []];
 let stored: BenchmarkRecord[] = [];
 
 export function read(i: 0 | 1) {
-  if (phase[i] !== 0) return;
+  // Phase 1 holds the file lock from before read until after rename.
+  if (phase[i] !== 0 || phase[1 - i] === 1) return;
   snapshots[i] = stored.slice();
   phase[i] = 1;
 }

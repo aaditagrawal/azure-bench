@@ -1,5 +1,6 @@
 export const parseMinutes = (raw: string, min: number, max: number): number | null => {
-  const value = Number.parseInt(raw, 10);
+  if (!/^\d+$/.test(raw.trim())) return null;
+  const value = Number(raw);
   return value >= min && value <= max ? value : null;
 };
 

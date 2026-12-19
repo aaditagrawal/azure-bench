@@ -26,7 +26,11 @@ export const filterChartRange = (
 
   if (range === "custom") {
     const startTime = parseDateTimeInput(customRange.start);
-    const endTime = parseDateTimeInput(customRange.end);
+    let endTime = parseDateTimeInput(customRange.end);
+    // The picker shows minutes. Preserve exact times in links with seconds.
+    if (endTime !== null && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(customRange.end)) {
+      endTime += 60_000 - 1;
+    }
     if (startTime === null && endTime === null) return history;
 
     return history.filter((record) => {
