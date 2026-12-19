@@ -14,11 +14,19 @@ import {
   METRICS,
   compareAgainstOpenAI,
   formatRatio,
+  isMetricKey,
   type Aggregation,
   type Metric,
   type MetricKey,
   type ProviderComparison,
 } from "@/lib/metrics";
+import {
+  defaultCustomRangeForHistory,
+  filterChartRange,
+  parseDateTimeInput,
+  type ChartRange,
+  type CustomChartRange,
+} from "@/lib/range";
 import type { BenchmarkRecord, BenchmarkRun, DashboardResults } from "@/types";
 
 type LoadState =
@@ -45,11 +53,6 @@ type ProviderAggregate = {
 };
 
 type ProviderComparisons = Record<Aggregation, ProviderComparison | null>;
-type ChartRange = "24h" | "4h" | "custom";
-type CustomChartRange = {
-  start: string;
-  end: string;
-};
 
 type RunRow = {
   id: string;
@@ -77,15 +80,6 @@ const DEFAULT_METRIC_KEY: MetricKey = "endToEndTps";
 const DEFAULT_AGGREGATION: Aggregation = "p90";
 const DEFAULT_CHART_RANGE: ChartRange = "4h";
 const PRIORITY_PROVIDER = "Azure Priority";
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-const CHART_WINDOW_MS: Record<Exclude<ChartRange, "custom">, number> = {
-  "24h": DAY_MS,
-  "4h": 4 * HOUR_MS,
-};
-
-const isMetricKey = (value: string | null): value is MetricKey =>
-  value !== null && value in METRICS;
 
 const isAggregation = (value: string | null): value is Aggregation =>
   value === "mean" || value === "p90";
@@ -135,54 +129,6 @@ const filterPriorityHistory = (
   return history.filter((record) => batchesWithPriority.has(record.createdAt));
 };
 
-const filterChartRange = (
-  history: BenchmarkRecord[],
-  range: ChartRange,
-  customRange: CustomChartRange,
-): BenchmarkRecord[] => {
-  if (history.length === 0) return history;
-
-  if (range === "custom") {
-    const startTime = parseDateTimeInput(customRange.start);
-    const endTime = parseDateTimeInput(customRange.end);
-    if (startTime === null && endTime === null) return history;
-
-    return history.filter((record) => {
-      const time = new Date(record.createdAt).getTime();
-      if (!Number.isFinite(time)) return false;
-      if (startTime !== null && time < startTime) return false;
-      if (endTime !== null && time > endTime) return false;
-      return true;
-    });
-  }
-
-  const latestTime = history.reduce((latest, record) => {
-    const time = new Date(record.createdAt).getTime();
-    return Number.isFinite(time) ? Math.max(latest, time) : latest;
-  }, Number.NEGATIVE_INFINITY);
-  if (!Number.isFinite(latestTime)) return history;
-
-  const cutoff = latestTime - CHART_WINDOW_MS[range];
-  return history.filter((record) => new Date(record.createdAt).getTime() >= cutoff);
-};
-
-const padDatePart = (value: number): string => value.toString().padStart(2, "0");
-
-const toDateTimeInputValue = (time: number): string => {
-  const date = new Date(time);
-  return [
-    date.getFullYear(),
-    padDatePart(date.getMonth() + 1),
-    padDatePart(date.getDate()),
-  ].join("-") + `T${padDatePart(date.getHours())}:${padDatePart(date.getMinutes())}`;
-};
-
-const parseDateTimeInput = (value: string): number | null => {
-  if (!value) return null;
-  const time = new Date(value).getTime();
-  return Number.isFinite(time) ? time : null;
-};
-
 const selectedCustomChartRangeQueryParam = (): CustomChartRange => {
   const params = new URLSearchParams(window.location.search);
   const start = params.get("start");
@@ -190,24 +136,6 @@ const selectedCustomChartRangeQueryParam = (): CustomChartRange => {
   return {
     start: start && parseDateTimeInput(start) !== null ? start : "",
     end: end && parseDateTimeInput(end) !== null ? end : "",
-  };
-};
-
-const latestHistoryTime = (history: BenchmarkRecord[]): number | null => {
-  const latestTime = history.reduce((latest, record) => {
-    const time = new Date(record.createdAt).getTime();
-    return Number.isFinite(time) ? Math.max(latest, time) : latest;
-  }, Number.NEGATIVE_INFINITY);
-  return Number.isFinite(latestTime) ? latestTime : null;
-};
-
-const defaultCustomRangeForHistory = (
-  history: BenchmarkRecord[],
-): CustomChartRange => {
-  const latestTime = latestHistoryTime(history) ?? Date.now();
-  return {
-    start: toDateTimeInputValue(latestTime - CHART_WINDOW_MS["4h"]),
-    end: toDateTimeInputValue(latestTime),
   };
 };
 

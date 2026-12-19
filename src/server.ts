@@ -1,4 +1,5 @@
 import { runBench } from "./bench";
+import { nextScheduledBenchAt, parseMinutes } from "./schedule";
 import { readBenchmarkHistory, readDashboardResults } from "./storage";
 
 const staticDir = `${process.cwd()}/web/dist`;
@@ -90,13 +91,14 @@ console.log(`Dashboard available at http://localhost:${server.port}`);
 const readMinuteSetting = (
   name: string,
   defaultValue: number,
-  validate: (value: number) => boolean,
+  min: number,
+  max: number,
 ): number => {
   const raw = Bun.env[name];
   if (raw === undefined) return defaultValue;
 
-  const value = Number.parseInt(raw, 10);
-  if (Number.isNaN(value) || !validate(value)) {
+  const value = parseMinutes(raw, min, max);
+  if (value === null) {
     console.warn(
       `[cron] invalid ${name}=${raw}; falling back to ${defaultValue}`,
     );
@@ -109,24 +111,18 @@ const readMinuteSetting = (
 const cronIntervalMinutes = readMinuteSetting(
   "BENCH_CRON_INTERVAL_MINUTES",
   60,
-  (value) => value > 0 && value <= 24 * 60,
+  1,
+  24 * 60,
 );
 const cronOffsetMinutes = readMinuteSetting(
   "BENCH_CRON_OFFSET_MINUTES",
   0,
-  (value) => value >= 0 && value < cronIntervalMinutes,
+  0,
+  cronIntervalMinutes - 1,
 );
 const cronIntervalMs = cronIntervalMinutes * 60 * 1000;
 const cronOffsetMs = cronOffsetMinutes * 60 * 1000;
 let cronRunning = false;
-
-const nextScheduledBenchAt = (now = Date.now()): Date => {
-  const elapsedSinceOffset = now - cronOffsetMs;
-  const nextRun =
-    Math.floor(elapsedSinceOffset / cronIntervalMs + 1) * cronIntervalMs +
-    cronOffsetMs;
-  return new Date(nextRun);
-};
 
 const runScheduledBench = async (scheduledFor: Date): Promise<void> => {
   if (cronRunning) {
@@ -154,7 +150,7 @@ const runScheduledBench = async (scheduledFor: Date): Promise<void> => {
 };
 
 const scheduleNextBench = (): void => {
-  const scheduledFor = nextScheduledBenchAt();
+  const scheduledFor = nextScheduledBenchAt(Date.now(), cronIntervalMs, cronOffsetMs);
   const delayMs = scheduledFor.getTime() - Date.now();
   console.log(`[cron] next benchmark scheduled for ${scheduledFor.toISOString()}`);
 

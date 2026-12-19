@@ -1,6 +1,7 @@
 import { createAzure, type OpenAILanguageModelResponsesOptions } from "@ai-sdk/azure";
 import { createOpenAI } from "@ai-sdk/openai";
 import { type LanguageModel, streamText } from "ai";
+import { summarizeResults } from "./history";
 import {
   type BenchResult,
   type BenchmarkRecord,
@@ -8,7 +9,6 @@ import {
   type TokenPricing,
   historyPath,
   recordBenchmark,
-  summarizeResults,
 } from "./storage";
 
 const reasoningEffort = "high";

@@ -1,5 +1,8 @@
 import postgres from "postgres";
-import { mkdir, readFile } from "node:fs/promises";
+import { lock } from "proper-lockfile";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
+import { dirname } from "node:path";
+import { appendHistory, latestHistory, normalizeRecord } from "./history";
 
 export const historyPath = "data/benchmark-runs.json";
 
@@ -88,7 +91,7 @@ const createSql = () => {
     : undefined;
 };
 
-const toRecord = (row: BenchmarkRow): BenchmarkRecord => ({
+const toRecord = (row: BenchmarkRow): BenchmarkRecord => normalizeRecord({
   id: row.id,
   createdAt: row.created_at.toISOString(),
   provider: row.provider ?? "Azure",
@@ -98,72 +101,8 @@ const toRecord = (row: BenchmarkRow): BenchmarkRecord => ({
   pricing: row.pricing,
   prompts: row.prompts,
   summary: row.summary,
-  runs: row.runs.map((run) => ({ ...run, attempts: run.attempts ?? 1 })),
+  runs: row.runs,
   failures: row.failures ?? [],
-});
-
-export const summarizeResults = (results: BenchResult[]): BenchmarkSummary => {
-  if (results.length === 0) {
-    return {
-      averageStreamTps: 0,
-      averageEndToEndTps: 0,
-      totalCostUsd: 0,
-      totalOutputTokens: 0,
-      totalReasoningTokens: 0,
-    };
-  }
-
-  const averageStreamTps =
-    results.reduce((sum, result) => sum + result.streamTps, 0) / results.length;
-  const averageEndToEndTps =
-    results.reduce((sum, result) => sum + result.endToEndTps, 0) / results.length;
-  const totalCostUsd = results.reduce((sum, result) => sum + result.costUsd, 0);
-  const totalOutputTokens = results.reduce(
-    (sum, result) => sum + result.outputTokens,
-    0,
-  );
-  const totalReasoningTokens = results.reduce(
-    (sum, result) => sum + (result.reasoningTokens ?? 0),
-    0,
-  );
-
-  return {
-    averageStreamTps,
-    averageEndToEndTps,
-    totalCostUsd,
-    totalOutputTokens,
-    totalReasoningTokens,
-  };
-};
-
-const normalizeRun = (run: BenchResult): BenchResult => {
-  const firstOutputSeconds = [
-    run.timeToFirstReasoningSummarySeconds,
-    run.timeToFirstTokenSeconds,
-  ]
-    .filter((v): v is number => v !== undefined)
-    .sort((a, b) => a - b)[0];
-  const streamSeconds =
-    firstOutputSeconds === undefined
-      ? run.streamSeconds
-      : Math.max(run.totalSeconds - firstOutputSeconds, 0.001);
-
-  return {
-    ...run,
-    attempts: run.attempts ?? 1,
-    reasoningSummary: run.reasoningSummary ?? undefined,
-    timeToFirstReasoningSummarySeconds:
-      run.timeToFirstReasoningSummarySeconds ?? undefined,
-    streamSeconds,
-    streamTps: run.outputTokens / streamSeconds,
-  };
-};
-
-const normalizeRecord = (record: BenchmarkRecord): BenchmarkRecord => ({
-  ...record,
-  reasoningSummary: record.reasoningSummary ?? undefined,
-  runs: record.runs.map(normalizeRun),
-  failures: record.failures ?? [],
 });
 
 const readJsonHistory = async (): Promise<BenchmarkRecord[]> => {
@@ -183,11 +122,6 @@ const readJsonHistory = async (): Promise<BenchmarkRecord[]> => {
 
     throw error;
   }
-};
-
-const writeJson = async (path: string, value: unknown): Promise<void> => {
-  await mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-  await Bun.write(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
 const ensureDatabase = async (sql: postgres.Sql): Promise<void> => {
@@ -235,26 +169,19 @@ export const readBenchmarkHistory = async (
 
   if (!sql) {
     const history = await readJsonHistory();
-    return limit === undefined ? history : history.slice(-limit);
+    return latestHistory(history, limit);
   }
 
   try {
     await ensureDatabase(sql);
-    const rows =
-      limit === undefined
-        ? await sql<BenchmarkRow[]>`
-            select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
-            from benchmark_runs
-            order by created_at asc
-          `
-        : await sql<BenchmarkRow[]>`
-            select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
-            from benchmark_runs
-            order by created_at asc
-            limit ${limit}
-          `;
+    const rows = await sql<BenchmarkRow[]>`
+      select id, created_at, provider, deployment, reasoning_effort, reasoning_summary, pricing, prompts, summary, runs, failures
+      from benchmark_runs
+      order by created_at desc, id collate "C" desc
+      limit ${limit ?? null}
+    `;
 
-    return rows.map(toRecord);
+    return rows.reverse().map(toRecord);
   } finally {
     await sql.end();
   }
@@ -268,11 +195,26 @@ export const recordBenchmark = async (
   const sql = createSql();
 
   if (!sql) {
-    const existingHistory = await readJsonHistory();
-    const history = [...existingHistory, normalized].slice(-historyLimit);
-
-    await writeJson(historyPath, history);
-    return "json";
+    await mkdir(dirname(historyPath), { recursive: true });
+    const release = await lock(historyPath, {
+      realpath: false,
+      retries: { retries: 20, minTimeout: 25, maxTimeout: 500 },
+    });
+    try {
+      const history = appendHistory(await readJsonHistory(), normalized, historyLimit);
+      // Readers don't take the lock. Publish only a complete snapshot.
+      const temp = `${historyPath}.${crypto.randomUUID()}.tmp`;
+      try {
+        await Bun.write(temp, `${JSON.stringify(history, null, 2)}\n`);
+        await rename(temp, historyPath);
+      } catch (error) {
+        await rm(temp, { force: true });
+        throw error;
+      }
+      return "json";
+    } finally {
+      await release();
+    }
   }
 
   try {
@@ -311,7 +253,7 @@ export const recordBenchmark = async (
       where id in (
         select id
         from benchmark_runs
-        order by created_at desc
+        order by created_at desc, id collate "C" desc
         offset ${historyLimit}
       )
     `;
