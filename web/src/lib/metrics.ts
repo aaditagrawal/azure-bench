@@ -134,6 +134,9 @@ export const METRIC_OPTIONS: Metric[] = [
   METRICS.ttft,
 ];
 
+export const isMetricKey = (value: string | null): value is MetricKey =>
+  value !== null && value in METRICS;
+
 export const AGGREGATION_OPTIONS: {
   value: Aggregation;
   label: string;
